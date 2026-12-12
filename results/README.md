@@ -1,8 +1,8 @@
 # Results policy
 
-**Verified locally:** 36/36 valid deterministic CPU-stub PNGs (12 per policy), 29 Python tests, and local lint/format checks. The [stub-only evidence](verified/stub-local/) includes raw request timings and worker logs. GPU measurements and savings are not yet available. Keep the CPU stub exercise separate
-from measurements made with pinned FLUX weights on physical, identified GPU hardware. CI is
-not a CUDA benchmark.
+- **Main evidence:** [Four-way compiler report](compiler-study.md), [machine-readable summary](compiler-study.json), and [raw mixed-size evidence bundle](verified/a6000-compiler-study.tar.xz.b64).
+- **Earlier exploration:** [A6000 scheduler and fixed-size compile archive](verified/a6000-verified-evidence.tar.xz.b64), including per-stage CUDA-event and Torch-profiler data. This is a different experiment, not another mixed-size repeat.
+- **CPU-only baseline:** [Stub logs](verified/stub-local/), 36/36 deterministic non-model PNGs. CI and stub results do not establish GPU performance.
 
 ## Repeat the same test
 
@@ -72,7 +72,7 @@ population-level confidence interval.
   The denominator is valid delivered images, not attempts or internal model invocations.
   A zero-success run has an undefined per-success cost, not zero.
 - Estimated lifecycle cost includes local cold start, warm-up and shutdown. It does not include
-  host boot, between-case idle, cache download before the experiment, storage, egress or provider
+  host boot, between-case idle, cache download before the experiment, storage not included in the configured rate, egress or provider
   rounding. Retain those separately when quoting an **actual** cost.
 - Report actual billed cost only with independent attribution evidence. Supply
   `python -m benchmarks.report results/l4 --billed-charges path/to/reviewed-amounts.json`

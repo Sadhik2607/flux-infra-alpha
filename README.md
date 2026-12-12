@@ -1,14 +1,14 @@
 # FLUX Inference Efficiency Lab
 
-A reproducible single-GPU experiment: under an identical arrival trace, which scheduler delivers the most valid images within the latency target per dollar of GPU time?
+A single-GPU FLUX serving lab: when does a faster inference path pay for the time it takes to start?
 
-**Evidence status:** see [results](results/README.md). A CPU stub checks application and harness behavior; it does not generate FLUX images or establish GPU performance. Do not use stub output as a speed, quality, reliability-at-scale, or savings claim.
+**Start here:** [Four-way mixed-size compiler study](results/compiler-study.md) · [One-page technical brief](docs/technical-brief.pdf) · [Reproduction guide](docs/quickstart.md). The study used a real NVIDIA RTX A6000. CPU stub data is labeled separately.
 
 ## The constrained experiment
 
 - **Model:** BFL [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), pinned weight revision, four denoising steps, guidance 1.0. Apache-2.0 weights are downloaded separately. No weights or prompts from actual users are included.
-- **Control:** one warmed process, one GPU, eager execution, request batches of one. Compare fixed-window compatible batches and adaptive dispatch. Treat compilation as a separate factor and report the startup penalty.
-- **Decision rule:** choose a policy only if it increases valid images per GPU-hour without degrading the latency SLO, failure rate or paired quality review. A tie or negative result is a valid outcome.
+- **Control:** one model owner processes one image at a time. The main study replays identical mixed-resolution traces through eager, always static, always dynamic, and selective compilation. An earlier experiment compared fixed-window and adaptive batching.
+- **Decision rule:** report valid images per GPU-hour, startup-inclusive cost, latency, and output checks separately. A latency win is not necessarily a lifecycle savings claim.
 - **Scope:** one process owns each GPU. This is an independent lab, not affiliated with BFL and not a claim about its internal infrastructure.
 
 ## Run it

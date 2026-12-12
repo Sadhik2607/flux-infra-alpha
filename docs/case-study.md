@@ -1,25 +1,46 @@
-# Case study: does batching reduce cost per successful image?
+# Case study: deciding when to compile FLUX inference
 
-## Question and hypothesis
+The initial scheduler experiment asked whether batches improved valid-image throughput
+enough to justify queueing. The main study asked a narrower question: can we retain
+the warm latency benefit without paying to compile a rare shape?
 
-Low arrival rates can make a batching window pure waiting. Bursts can make compatible batches amortize some fixed per-invocation overhead. Unbounded batching can instead overload memory, create retries, and make valid images arrive too late. The conjecture is that one memory- and deadline-aware controller improves the throughput/tail trade-off at mixed pressure. It is not yet a GPU result.
+## How we chose what to change
 
-## Alternatives and chosen split
+- **Scheduling:** 18 eager CUDA runs at two offered rates returned 999/999 valid
+  images. At the high rate, fixed and adaptive dispatch moved steady throughput from
+  1.381 to 1.414 and 1.409 images/s; all three missed the predeclared 5 s p95 limit.
+  In the first high-rate block, batch-two inference took roughly twice as long as
+  batch-one inference. Larger batches did not create enough headroom on this card.
+- **Profiling:** five warmed 512² samples per batch size, timed with CUDA events, put
+  538 ms of 702 ms median singleton wall time in denoising (about 77%). The text
+  encoder and VAE took 63 and 55 ms respectively. Torch profiling identified
+  matmul, copy and launch-related activity. Nsight Compute was denied access to
+  hardware counters; the data do not establish a memory-bandwidth bottleneck.
+- **First compile trial:** in the separate 512², 25-second fixed-batch comparison
+  (two repetitions per arm), static compilation dropped p95 from 5.659 to 0.906 s.
+  Estimated worker-lifecycle cost per 1,000 successes rose from $0.1941 to $0.2591.
+  That 83.9% latency result does not transfer to mixed-size traffic.
 
-- Eager singleton is the control because it removes queue collection and compile as confounders.
-- Fixed-window batching is the usual comparison; same maximum batch and compatible shapes. Treat a partly filled batch as normal.
-- Adaptive batching keeps the same model, precision, denoising steps and seeds, and changes only dispatch decisions within a hard memory envelope. Measure OOM attempts and their wasted work rather than treating a successful retry as free.
-- Compilation is isolated as a second factor. Quantization, attention-kernel changes and model swaps are deliberately excluded from the core comparison. They can affect numerical output or require a separate memory/quality baseline.
-- Multi-worker, EKS/AKS and autoscaling are design/configuration work, not a single-GPU benchmark result.
+See the [original A6000 evidence archive](../results/verified/a6000-verified-evidence.tar.xz.b64)
+for raw requests, GPU samples, component profiles and the Nsight failure.
 
-## Evidence and limits
+## What changed for the mixed-size experiment
 
-See [the evidence status](../results/README.md). Stub tests verify mechanics such as valid PNG transport, rejection under overload, timeout behavior and report generation. A successful stub run establishes neither useful FLUX output nor CUDA throughput. Leave before/after numbers blank until the raw comparison exists.
+We kept the weights, precision, steps, seeds, inputs and arrival schedules fixed.
+The worker selects the already-warmed compiled transformer only for the exact
+`(batch, width, height, steps)` tuple. Uncommon tuples take the original eager
+module with the same weights. On eligible calls, PyTorch's supported
+[`eager_on_recompile` stance](https://docs.pytorch.org/docs/stable/generated/torch.compiler.set_stance.html)
+retains a valid warm graph but runs eager on a guard miss. Only the model owner
+changes the component reference, so HTTP tasks cannot race over the wrapper.
+We compared this against eager, forced-static `dynamic=False`, and supported
+symbolic `dynamic=True`, without changing the queue policy or adding replicas.
 
-For each arm, report successes/attempts, images/sec, successes/GPU-hour, p50/p95/p99 and queue versus compute time, GPU utilization and observed memory, cold startup, compile warm-up, retries and loaned idle GPU time. `cost/success = attributable cost / valid output count`. When zero images succeeded, it is undefined. Report the same metric for outputs also meeting the latency objective. Separate rate-derived estimates from invoices; idle setup and teardown count toward a job-cost denominator.
+## Decision
 
-## How to diagnose a result
-
-If GPU utilization climbs but P95 worsens, separate queue from execution and compare useful goodput. If `nvidia-smi` shows free VRAM but OOM splits occur, account for sampled framebuffer versus per-process peaks and allocator fragmentation, then test a single shape/batch sweep. If cold starts dominate, a stable model cache or ready capacity might outperform a scheduler change. If compile only wins on static shapes, calculate how many images the process must serve before the saving repays compilation time. If neither batching mode wins, keep the simpler scheduler and describe where the experiment rules out meaningful gains.
-
-At fleet scale, calibrate per device/model/shape bucket, confirm admission and fairness, then scale from queue age and goodput. Preserve shutdown semantics when a pod is removed and include cache warm-up and idle GPU hours in the capacity model.
+See the [measured results, payback calculation and larger-fleet caveats](../results/compiler-study.md).
+Keep estimates separate from the provider bill. Treat the payback projection as a
+workload-specific planning tool. Before deployment, replay a longer held-out shape
+distribution, verify each latency class and guard-miss rate, and budget the measured
+startup on worker replacement. Ahead-of-time artifacts, cross-process compiler cache
+reuse and pool-level scaling were outside this study.

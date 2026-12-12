@@ -28,6 +28,28 @@ python -m benchmarks.report results/a6000
 
 For published hourly-rate estimates, add `--usd-per-hour` and `--rate-source` at collection time. This is not billed spend. Preserve the GPU model, exact software versions, GPU samples, cold timings, byte/source identity, reports, request JSONL, and generated sample images. Keep policy, rate, input trace, and repetition visible. Never compare stub and CUDA or different hardware as matched arms.
 
+## Reproduce the paired compiler study
+
+Prerequisites: an exclusive supported NVIDIA GPU, a working CUDA compiler toolchain
+(check `gcc --version`), and the pinned weights cached locally. Capture the driver,
+compute hourly quote and storage rate. The runner starts local workers, not cloud pods.
+
+```sh
+export HF_HUB_OFFLINE=1 FLUX_WARMUP_BATCH_SIZE=1
+GPU_RATE_USD=0.701111 RATE_SOURCE='A6000 lease and attributable disk; update for your host' bash benchmarks/study.sh results/my-compiler-study
+python -m benchmarks.study_report results/my-compiler-study --out results/my-compiler-summary.json
+```
+
+The four replay blocks use frozen seeds (431700–431703); each seed is replayed for
+all four strategies. Compiled trials use new per-case TorchInductor/Triton caches.
+The 12 preconditioning requests are in the lifecycle estimate but not the steady
+success count. Report the provider bill separately. The [execution commit](https://github.com/Sadhik2607/flux-infra-alpha/tree/096d21fc343e6daf4282eaf2a6cd4134b641d359)
+identifies the exact worker and trace source used for the original run; the analyzer
+and packer landed afterward. For a new reproduction, the current branch includes both.
+
+See the [paired compiler report](../results/compiler-study.md) for the archive hash
+and independent validation commands.
+
 ## Interpreting a first run
 
 1. Inspect eager singleton first. Use it to choose one underloaded rate and a second rate near the point where its queue grows. Do not pick a rate purely because one variant wins. Record the selection.
