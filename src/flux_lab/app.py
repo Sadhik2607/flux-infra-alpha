@@ -200,7 +200,10 @@ def create_app(settings: Settings | None = None, *, backend: Backend | None = No
             elapsed_ms=round(elapsed * 1000, 3),
             initial_batch_size=outcome.batch_size,
             retries=outcome.retries,
+            compile_route=outcome.compile_route,
         )
+        if outcome.compile_route is not None:
+            headers["X-Compile-Route"] = outcome.compile_route
         return Response(
             outcome.png,
             media_type="image/png",

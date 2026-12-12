@@ -48,6 +48,7 @@ class Settings:
     request_timeout_seconds: float = 60.0
     shutdown_grace_seconds: float = 30.0
     compile: bool = False
+    compile_strategy: str = "full"
     model_revision: str = MODEL_REVISION
     warmup_width: int = 512
     warmup_height: int = 512
@@ -70,6 +71,11 @@ class Settings:
         if policy not in {"sequential", "fixed", "adaptive"}:
             raise ValueError("FLUX_POLICY must be sequential, fixed or adaptive")
         compile_model = flag("FLUX_COMPILE")
+        compile_strategy = os.getenv("FLUX_COMPILE_STRATEGY", "full")
+        if compile_strategy not in {"full", "dynamic", "hotshape"}:
+            raise ValueError("FLUX_COMPILE_STRATEGY must be full, dynamic, or hotshape")
+        if compile_strategy != "full" and not compile_model:
+            raise ValueError(f"FLUX_COMPILE_STRATEGY={compile_strategy} requires FLUX_COMPILE=1")
         if backend == "stub" and compile_model:
             raise ValueError("FLUX_COMPILE requires the CUDA backend")
         revision = os.getenv("FLUX_MODEL_REVISION", MODEL_REVISION)
@@ -85,6 +91,7 @@ class Settings:
             request_timeout_seconds=number("FLUX_TIMEOUT_SECONDS", 60, 0.01, 1800),
             shutdown_grace_seconds=number("FLUX_SHUTDOWN_GRACE_SECONDS", 30, 0.01, 600),
             compile=compile_model,
+            compile_strategy=compile_strategy,
             model_revision=revision,
             warmup_width=dimension(integer("FLUX_WARMUP_WIDTH", 512, 256, 1024)),
             warmup_height=dimension(integer("FLUX_WARMUP_HEIGHT", 512, 256, 1024)),

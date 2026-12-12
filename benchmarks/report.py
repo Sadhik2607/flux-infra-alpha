@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import html
 import json
 import math
@@ -13,6 +12,8 @@ from statistics import mean
 from typing import Any
 
 from PIL import Image, ImageChops, ImageStat
+
+from benchmarks.workloads import describe, prompt_sha256, workload_sha256
 
 SCHEMA = 1
 
@@ -61,7 +62,7 @@ def validate_manifest(plan: dict, config: dict, result: dict, rows: list[dict]) 
         if config.get(name) != result.get(name):
             raise ValueError(f"run identity mismatch: {config['name']} {name}")
     workload = plan["workloads"][config["block"]]
-    digest = hashlib.sha256(json.dumps(workload, sort_keys=True).encode()).hexdigest()
+    digest = workload_sha256(workload)
     if not (
         digest == config["workload_sha256"]
         and len(workload)
@@ -74,6 +75,38 @@ def validate_manifest(plan: dict, config: dict, result: dict, rows: list[dict]) 
         (x["sample"], x["seed"], x["at_seconds"]) for x in workload
     ]:
         raise ValueError("Requests do not match the frozen workload.")
+    if "traces" in plan:
+        expected = describe(workload, plan["trace_config"]["kind"], plan["settings"]["seconds"])
+        declared = plan["traces"][config["block"]]
+        if (
+            expected != declared
+            or config.get("trace_id") != expected["trace_id"]
+            or result.get("trace_id") != expected["trace_id"]
+        ):
+            raise ValueError(f"Trace metadata mismatch: {config['name']}")
+        by_sample = {row["sample"]: row for row in rows}
+        seen = set()
+        for job in workload:
+            row = by_sample[job["sample"]]
+            want = (job["width"], job["height"], job["steps"], prompt_sha256(job["prompt"]))
+            observed = tuple(
+                row.get(k)
+                for k in ("requested_width", "requested_height", "requested_steps", "prompt_sha256")
+            )
+            if observed != want:
+                raise ValueError(f"Transport request does not match trace in {config['name']}")
+            dimensions = row.get("image_width"), row.get("image_height")
+            if row["success"] and dimensions != want[:2]:
+                raise ValueError(f"Successful PNG size does not match trace in {config['name']}")
+            if expected["kind"] == "bursty":
+                repeated = job["prompt"] in seen
+                if (
+                    job.get("prompt_seen_earlier_in_trace") is not repeated
+                    or row.get("prompt_seen_earlier_in_trace") is not repeated
+                    or row.get("burst") != job["burst"]
+                ):
+                    raise ValueError(f"Prompt trace markers do not match in {config['name']}")
+                seen.add(job["prompt"])
     if any(
         row["success"] is True and (not row.get("pixel_sha256") or row.get("status") != 200)
         for row in rows
@@ -86,6 +119,11 @@ def validate_manifest(plan: dict, config: dict, result: dict, rows: list[dict]) 
         or info.get("compile") is not config["compile"]
     ):
         raise ValueError("Backend configuration mismatch.")
+    requested_strategy = plan["settings"].get("compile_strategy")
+    observed_strategy = info.get("compile_strategy")
+    if config["compile"] and requested_strategy and observed_strategy is not None:
+        if observed_strategy != requested_strategy:
+            raise ValueError(f"Runtime compile strategy mismatch: {config['name']}")
     if plan["backend"] == "cuda" and (
         not info.get("actually_loaded_model")
         or not info.get("model_revision")
@@ -133,6 +171,39 @@ def image_diff(out: Path, base: tuple, current: tuple) -> list[dict]:
     return outrows
 
 
+def outcome_breakdown(entries: list[dict], key) -> dict:
+    cohorts = defaultdict(list)
+    for entry in entries:
+        if (tag := key(entry)) is not None:
+            cohorts[tag].append(entry)
+    result = {}
+    for tag, subset in sorted(cohorts.items()):
+        successful = [entry for entry in subset if entry["success"]]
+        result[tag] = {
+            "attempted": len(subset),
+            "successful": len(successful),
+            "failure_fraction": 1 - len(successful) / len(subset),
+            "failures": dict(
+                Counter(entry.get("failure", "unknown") for entry in subset if not entry["success"])
+            ),
+            "successful_latency_ms": dist(numbers(successful, "latency_ms")),
+            "reported_response_compile_routes": dict(
+                Counter(entry["compile_route"] for entry in subset if entry.get("compile_route"))
+            ),
+        }
+    return result
+
+
+def shape_key(entry: dict) -> str | None:
+    w, h = entry.get("requested_width"), entry.get("requested_height")
+    return f"{w}x{h}" if w is not None and h is not None else None
+
+
+def prompt_repetition_key(entry: dict) -> str | None:
+    v = entry.get("prompt_seen_earlier_in_trace")
+    return ("repeated_in_offered_trace" if v else "new_in_offered_trace") if v is not None else None
+
+
 def aggregate(runs: list[tuple], bills: dict[str, float]) -> dict[str, Any]:
     entries = [entry for _, _, records, _ in runs for entry in records]
     info = [result["cold"]["service_info"] for _, result, _, _ in runs]
@@ -178,6 +249,8 @@ def aggregate(runs: list[tuple], bills: dict[str, float]) -> dict[str, Any]:
         "dispatch_batch_size": dist(numbers(success, "batch_size")),
         "failure_rate": div(len(entries) - n, len(entries)),
         "failures": dict(Counter(x.get("failure", "unknown") for x in entries if not x["success"])),
+        "by_requested_shape": outcome_breakdown(entries, shape_key),
+        "by_offered_prompt_repetition": outcome_breakdown(entries, prompt_repetition_key),
         "reported_retry_attempts": int(sum(retries)) if retries else None,
         "requests_reporting_retry_count": len(retries),
         "with_reported_retry_inference_ms": dist(
@@ -202,6 +275,22 @@ def aggregate(runs: list[tuple], bills: dict[str, float]) -> dict[str, Any]:
         "warmup_seconds": dist(numbers(info, "warmup_seconds")),
         "compile_setup_seconds": dist(numbers(info, "compile_setup_seconds")),
         "compile_first_execution_seconds": dist(numbers(info, "compile_first_run_seconds")),
+        "observed_compile_routing": [
+            {
+                "run": cfg["name"],
+                "compile_strategy": after.get("compile_strategy", before.get("compile_strategy")),
+                "compile_hot_shape": after.get(
+                    "compile_hot_shape", before.get("compile_hot_shape")
+                ),
+                "compile_route_batches": after.get("compile_route_batches"),
+                "compiler_cache": result.get("compiler_cache"),
+            }
+            for (cfg, result, _, _), before, after in zip(runs, info, final_info, strict=True)
+            if cfg["compile"] or "compile_strategy" in before or "compile_route_batches" in after
+        ],
+        "reported_response_compile_routes": dict(
+            Counter(entry["compile_route"] for entry in entries if entry.get("compile_route"))
+        ),
         "estimated_allocated_usd": charge,
         "estimated_usd_per_success": div(charge, n) if charge is not None else None,
         "estimated_usd_per_thousand_successes": div(charge * 1000, n)
@@ -275,17 +364,21 @@ def assembled(out: Path, billed: dict | None = None) -> dict:
     matched = []
     quality = []
     for key, variants in sorted(groups.items()):
-        if key[1] == "sequential":
+        if key[1] == "sequential" and not key[2]:
             continue
         comparison_policies = ["sequential"]
-        if key[1] == "adaptive" or key[2]:
+        if key[1] == "adaptive" or key[2] and key[1] == "fixed":
             comparison_policies.append("fixed")
+        if key[2] and key[1] not in comparison_policies:
+            comparison_policies.append(key[1])
         for baseline_policy in comparison_policies:
             pairs = [
                 (by_block[(x[0]["block"], baseline_policy, False)], x)
                 for x in variants
                 if (x[0]["block"], baseline_policy, False) in by_block
             ]
+            if not pairs:
+                continue
             comparison = {
                 "rate": key[0],
                 "policy": key[1],
@@ -323,6 +416,9 @@ def assembled(out: Path, billed: dict | None = None) -> dict:
         "schema": SCHEMA,
         "backend": plan["backend"],
         "conditions": plan["settings"],
+        "traces": plan.get("traces", {}),
+        "trace_config": plan.get("trace_config"),
+        "treatment": plan.get("treatment"),
         "model": model,
         "hardware": plan["gpu"],
         "software": plan["software"],
@@ -371,6 +467,34 @@ def markdown(report: dict) -> str:
             {None: "—", True: "yes", False: "no"}[x["within_experiment_slo"]],
         ]
         lines.append("| " + " | ".join(map(str, line)) + " |")
+    if (report.get("trace_config") or {}).get("kind") == "bursty":
+        traces = report["traces"]
+        fractions = sorted({f"{row['exact_text_repeat_fraction']:.0%}" for row in traces.values()})
+        lines += [
+            "",
+            f"**Workload:** synthetic burst trace; offered exact-text repeat fraction "
+            f"{', '.join(fractions)} across blocks. This is not measured cache hit rate.",
+            "See summary.json for per-trace IDs, shape mix, and outcomes by shape and repetition.",
+        ]
+    if (treatment := report.get("treatment")) and (
+        treatment.get("label")
+        or treatment.get("requested_prompt_cache_entries") is not None
+        or treatment.get("requested_compile_strategy")
+    ):
+        # JSON contains full treatment text; avoid inserting Markdown from arbitrary labels.
+        entries = treatment["requested_prompt_cache_entries"]
+        lines += [
+            "",
+            "A treatment label is recorded in summary.json. "
+            f"Requested cache entries: {entries if entries is not None else 'not set'}. "
+            "A requested setting alone does not prove activation.",
+        ]
+        if treatment.get("requested_compile_strategy"):
+            lines += [
+                f"Requested compile strategy: {treatment['requested_compile_strategy']}.",
+                "See observed_compile_routing in JSON for reported strategy, batch counts and "
+                "local cache isolation. Route counts are not compiled-kernel or graph counts.",
+            ]
     if report["backend"] == "cuda":
         lim = report["conditions"]
         lines += [
@@ -448,9 +572,107 @@ def svg(report: dict) -> str:
     return "\n".join(chunks)
 
 
+def cross_experiment(control: Path, treatment: Path, treatment_report: dict) -> dict:
+    """Only pair runs that intentionally differed in label/cache setting, not trace."""
+    if control == treatment:
+        raise ValueError("Use two independent result directories.")
+    c, t = (read_json(path / "experiment.json") for path in (control, treatment))
+    for k in (
+        "schema",
+        "backend",
+        "gpu",
+        "software",
+        "source_sha256",
+        "trace_config",
+        "traces",
+        "plan",
+    ):
+        if c.get(k) != t.get(k):
+            raise ValueError(f"Unmatched experiment {k}. Refusing cross-treatment comparison.")
+    allowed = {"prompt_cache_entries", "label", "compile_strategy"}
+    cstrategy, tstrategy = (experiment["settings"].get("compile_strategy") for experiment in (c, t))
+    strategy_ab = cstrategy != tstrategy
+    if strategy_ab and (
+        {cstrategy, tstrategy} not in ({"full", "dynamic"}, {"full", "hotshape"})
+        or any(not row["compile"] for row in t["plan"])
+        or c["settings"].get("prompt_cache_entries") != t["settings"].get("prompt_cache_entries")
+    ):
+        raise ValueError(
+            "Strategy A/B requires explicit full versus dynamic or hotshape, compiled-only cases, "
+            "and the same prompt-cache setting."
+        )
+    csettings, tsettings = (
+        {key: value for key, value in experiment["settings"].items() if key not in allowed}
+        for experiment in (c, t)
+    )
+    if csettings != tsettings:
+        raise ValueError("Experiment settings differ beyond the allowed treatment controls.")
+    creport = assembled(control)
+    if creport["model"] != treatment_report["model"]:
+        raise ValueError("Loaded model, revision, precision, or device differ.")
+    if creport["failed_or_unrecorded_runs"] or treatment_report["failed_or_unrecorded_runs"]:
+        raise ValueError("An experiment is incomplete. Inspect its own report first.")
+    pairs = []
+    for case in t["plan"]:
+        reports = []
+        records = []
+        for directory in (control, treatment):
+            folder = directory / case["name"]
+            summary = read_json(folder / "run.json")
+            rows = read_lines(folder / "requests.jsonl")
+            samples = read_lines(folder / "gpu.jsonl") if (folder / "gpu.jsonl").is_file() else []
+            reports.append(aggregate([(case, summary, rows, samples)], {}))
+            records.append({row["sample"]: row["pixel_sha256"] for row in rows if row["success"]})
+        cstats, tstats = reports
+        union_success = records[0].keys() & records[1].keys()
+        equal_pixels = sum(records[0][i] == records[1][i] for i in union_success)
+        baseline = cstats["images_per_second_steady"]
+        candidate = tstats["images_per_second_steady"]
+        pairs.append(
+            {
+                "case": case,
+                "control": cstats,
+                "treatment": tstats,
+                "relative_steady_throughput_percent": (
+                    (candidate / baseline - 1) * 100 if baseline and candidate is not None else None
+                ),
+                "paired_valid_images": len(union_success),
+                "paired_identical_pixel_hashes": equal_pixels,
+            }
+        )
+    return {
+        "schema": SCHEMA,
+        "backend": t["backend"],
+        "control_treatment": c.get("treatment"),
+        "candidate_treatment": t.get("treatment"),
+        "source_sha256": t["source_sha256"],
+        "compile_strategy_treatment": strategy_ab,
+        "both_compile_strategies_observed": (
+            all(
+                pair[arm]["observed_compile_routing"][0]["compile_strategy"] == expected
+                for pair in pairs
+                for arm, expected in (("control", cstrategy), ("treatment", tstrategy))
+            )
+            if strategy_ab and pairs
+            else None
+        ),
+        "pairs": pairs,
+        "limitations": (
+            "Matched traces, settings, host metadata and code hash; execution order, clocks, "
+            "and cache state can still bias comparisons. A requested setting is not proof of "
+            "activation. Pixel hashes are diagnostics, not prompt-fidelity scores."
+        ),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("output", type=Path)
+    ap.add_argument(
+        "--compare-to",
+        type=Path,
+        help="old/control result directory from the same host, source and frozen trace settings",
+    )
     ap.add_argument(
         "--billed-charges", type=Path, help="Optional reviewed cost attribution JSON in USD"
     )
@@ -464,6 +686,12 @@ def main() -> None:
     (out / "summary.md").write_text(markdown(report), encoding="utf-8")
     (out / "comparison.svg").write_text(svg(report), encoding="utf-8")
     print(f"Wrote summary.json, summary.md and comparison.svg to {out}")
+    if args.compare_to is not None:
+        pair = cross_experiment(args.compare_to.resolve(), out, report)
+        (out / "treatment-comparison.json").write_text(
+            json.dumps(pair, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        print(f"Wrote {len(pair['pairs'])} matched treatment pair(s) to treatment-comparison.json")
 
 
 if __name__ == "__main__":

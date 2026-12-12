@@ -6,6 +6,7 @@ import gc
 import hashlib
 import io
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 from typing import Annotated, Protocol
@@ -16,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from flux_lab.config import MODEL_ID, Settings, dimension
 
 Shape = tuple[int, int, int]
+COMPILE_ROUTES = ("compiled", "eager_fallback", "eager")
+WARMUP_STEPS = 4
 
 
 class ImageRequest(BaseModel):
@@ -60,6 +63,8 @@ class GpuSnapshot:
 class BatchResult:
     pngs: list[bytes]
     gpu: GpuSnapshot | None = None
+    compile_route: str | None = None
+    compile_graphs: int | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,7 @@ class BackendInfo:
     versions: dict[str, str] = field(default_factory=dict)
     gpu: GpuSnapshot | None = None
     gpu_name: str | None = None
+    compile_graphs_after_warmup: int | None = None
 
     def public(self) -> dict:
         info = asdict(self)
@@ -83,9 +89,16 @@ class BackendInfo:
 
 
 class BatchOOM(Exception):
-    def __init__(self, gpu: GpuSnapshot | None = None):
+    def __init__(
+        self,
+        gpu: GpuSnapshot | None = None,
+        compile_route: str | None = None,
+        compile_graphs: int | None = None,
+    ):
         super().__init__("model exhausted GPU memory")
         self.gpu = gpu
+        self.compile_route = compile_route
+        self.compile_graphs = compile_graphs
 
 
 class Backend(Protocol):
@@ -113,6 +126,7 @@ def warmup_requests(settings: Settings) -> list[ImageRequest]:
             seed=i,
             width=settings.warmup_width,
             height=settings.warmup_height,
+            steps=WARMUP_STEPS,
         )
         for i in range(settings.warmup_batch_size)
     ]
@@ -162,6 +176,8 @@ class CudaBackend:
         self.settings = settings
         self.pipe = None
         self.torch = None
+        self._compiled_transformer = None
+        self._compile_counters = None
 
     def load(self) -> BackendInfo:
         started = time.perf_counter()
@@ -189,12 +205,26 @@ class CudaBackend:
         compile_setup_seconds = None
         if self.settings.compile:
             compile_start = time.perf_counter()
-            self.pipe.transformer = torch.compile(
-                self.pipe.transformer, dynamic=False, mode="default"
+            self._compiled_transformer = torch.compile(
+                self.pipe.transformer,
+                dynamic=self.settings.compile_strategy == "dynamic",
+                mode="default",
             )
+            if self.settings.compile_strategy != "hotshape":
+                # Both all-shape variants leave guard and recompilation handling
+                # to the selected PyTorch compiler mode.
+                self.pipe.transformer = self._compiled_transformer
+            # Optional debug evidence for the pinned PyTorch version; do not
+            # require this private diagnostic to serve a request.
+            try:
+                from torch._dynamo.utils import counters
+
+                self._compile_counters = counters
+            except ImportError:
+                pass
             compile_setup_seconds = time.perf_counter() - compile_start
         warmup_start = time.perf_counter()
-        warmup = self.generate(warmup_requests(self.settings))
+        warmup = self._generate(warmup_requests(self.settings), warmup=True)
         warmup_seconds = time.perf_counter() - warmup_start
         return BackendInfo(
             actually_loaded_model=True,
@@ -214,6 +244,7 @@ class CudaBackend:
             },
             gpu=warmup.gpu,
             gpu_name=torch.cuda.get_device_name(0),
+            compile_graphs_after_warmup=warmup.compile_graphs,
         )
 
     def _snapshot(self, start_allocated: int) -> GpuSnapshot:
@@ -251,26 +282,65 @@ class CudaBackend:
             raise RuntimeError("backend returned unexpected output count")
         return [encode_png(image, req) for image, req in zip(images, requests, strict=True)]
 
+    def _compile_route(self, requests: list[ImageRequest]) -> str:
+        if self._compiled_transformer is None:
+            return "eager"
+        if self.settings.compile_strategy != "hotshape":
+            return "compiled"
+        warmup_shape = self.settings.warmup_width, self.settings.warmup_height, WARMUP_STEPS
+        if len(requests) == self.settings.warmup_batch_size and all(
+            req.shape == warmup_shape for req in requests
+        ):
+            return "compiled"
+        return "eager_fallback"
+
+    def _graphs(self) -> int | None:
+        if self._compile_counters is None:
+            return None
+        return self._compile_counters.get("stats", {}).get("unique_graphs", 0)
+
     def generate(self, requests: list[ImageRequest]) -> BatchResult:
+        return self._generate(requests, warmup=False)
+
+    def _generate(self, requests: list[ImageRequest], *, warmup: bool) -> BatchResult:
         if self.pipe is None or self.torch is None:
             raise RuntimeError("model not loaded")
         cuda = self.torch.cuda
         cuda.reset_peak_memory_stats(0)
         start_allocated = cuda.memory_allocated(0)
+        route = self._compile_route(requests)
+        temporary_swap = route == "compiled" and self.settings.compile_strategy == "hotshape"
+        eager = self.pipe.transformer
         oom = False
         try:
-            pngs = self._generate_pngs(requests)
+            if temporary_swap:
+                # This is the same model component and the wrapper references its
+                # original weights. Avoid rewriting Diffusers config for a
+                # process-local, temporary view. The model owner serializes calls.
+                object.__setattr__(self.pipe, "transformer", self._compiled_transformer)
+            stance = (
+                self.torch.compiler.set_stance("eager_on_recompile")
+                if temporary_swap and not warmup
+                else nullcontext()
+            )
+            with stance:
+                pngs = self._generate_pngs(requests)
         except self.torch.cuda.OutOfMemoryError:
             oom = True
+        finally:
+            if temporary_swap:
+                object.__setattr__(self.pipe, "transformer", eager)
         if oom:
             # Outside the exception handler so its traceback cannot retain tensors.
             gc.collect()
             cuda.empty_cache()
-            raise BatchOOM(self._snapshot(start_allocated))
-        return BatchResult(pngs, self._snapshot(start_allocated))
+            raise BatchOOM(self._snapshot(start_allocated), route, self._graphs())
+        return BatchResult(pngs, self._snapshot(start_allocated), route, self._graphs())
 
     def close(self) -> None:
         self.pipe = None
+        self._compiled_transformer = None
+        self._compile_counters = None
         if self.torch is not None and self.torch.cuda.is_available():
             gc.collect()
             self.torch.cuda.empty_cache()

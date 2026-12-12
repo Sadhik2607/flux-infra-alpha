@@ -25,15 +25,19 @@ from typing import Any
 import httpx
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[1]
-PROMPTS = (
-    "A yellow tugboat passing a lighthouse at dawn, documentary photograph",
-    "A red bicycle next to a blue door in a quiet street, natural light",
-    "Two ceramic cups on a wooden table, studio photograph, soft side light",
-    "A mountain range reflected in an alpine lake, clouds, panoramic landscape",
-    "An astronaut reading a map in a fern greenhouse, detailed illustration",
-    "A folded paper crane beside three smooth pebbles, minimal still life",
+from benchmarks.workloads import (
+    DEFAULT_TRACE_SHAPES,
+    bursty,
+    describe,
+    hot_shape_count,
+    offered_count,
+    prompt_sha256,
+    repeat_count,
+    workload_sha256,
 )
+from benchmarks.workloads import legacy_uniform as make_workload
+
+ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
 
 
@@ -49,24 +53,6 @@ def number(raw: str | None) -> float | None:
         return val if math.isfinite(val) and val >= 0 else None
     except ValueError:
         return None
-
-
-def make_workload(
-    seed: int, rate: float, seconds: float, width: int, height: int, steps: int
-) -> list[dict[str, Any]]:
-    rng = random.Random(seed)
-    return [
-        {
-            "sample": i,
-            "at_seconds": i / rate,
-            "prompt": PROMPTS[i % len(PROMPTS)],
-            "seed": rng.randrange(0, 2**31),
-            "width": width,
-            "height": height,
-            "steps": steps,
-        }
-        for i in range(math.ceil(rate * seconds))
-    ]
 
 
 def software() -> dict[str, Any]:
@@ -181,6 +167,8 @@ def decoded_png(data: bytes, width: int, height: int) -> dict[str, Any]:
             "png_sha256": hashlib.sha256(data).hexdigest(),
             "pixel_sha256": hashlib.sha256(rgb.tobytes()).hexdigest(),
             "bytes": len(data),
+            "image_width": img.width,
+            "image_height": img.height,
         }
 
 
@@ -194,9 +182,16 @@ async def request(
         "sample": job["sample"],
         "target_s": job["at_seconds"],
         "seed": job["seed"],
+        "requested_width": job["width"],
+        "requested_height": job["height"],
+        "requested_steps": job["steps"],
+        "prompt_sha256": prompt_sha256(job["prompt"]),
         "schedule_lag_ms": 1_000 * (sent - when),
         "success": False,
     }
+    if "burst" in job:
+        point["burst"] = job["burst"]
+        point["prompt_seen_earlier_in_trace"] = job["prompt_seen_earlier_in_trace"]
     try:
         body = {k: job[k] for k in ("prompt", "seed", "width", "height", "steps")}
         res = await client.post("/v1/images", json=body)
@@ -209,6 +204,8 @@ async def request(
             batch_size=number(res.headers.get("X-Batch-Size")),
             request_id=res.headers.get("X-Request-Id"),
         )
+        if (route := res.headers.get("X-Compile-Route")) in {"compiled", "eager_fallback", "eager"}:
+            point["compile_route"] = route
         if res.status_code != 200:
             point["failure"] = f"http_{res.status_code}"
         elif res.headers.get("Content-Type", "").split(";", 1)[0] != "image/png":
@@ -324,12 +321,9 @@ def local_port() -> int:
         return sock.getsockname()[1]
 
 
-async def run_case(
-    args: argparse.Namespace, out: Path, config: dict, rows: list[dict], gpu: dict | None
-) -> dict:
-    out.mkdir()
-    args.retain_images and (out / "images").mkdir()
-    port = local_port()
+def service_environment(
+    args: argparse.Namespace, config: dict, out: Path, gpu: dict | None
+) -> tuple[dict[str, str], dict | None]:
     env = os.environ.copy()
     env.update(
         PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT / "src"), env.get("PYTHONPATH")))),
@@ -343,9 +337,36 @@ async def run_case(
         FLUX_WARMUP_WIDTH=str(args.width),
         FLUX_WARMUP_HEIGHT=str(args.height),
     )
+    cache = None
+    if config["compile"]:
+        env["FLUX_COMPILE_STRATEGY"] = args.compile_strategy or "full"
+        cache = {
+            "local_inductor_mode": "inherited_or_default",
+            "explicit_inductor_dir_inherited": "TORCHINDUCTOR_CACHE_DIR" in env,
+        }
+        if args.isolate_compile_cache:
+            isolated = out / "compiler-cache"
+            for tool in ("inductor", "triton"):
+                (isolated / tool).mkdir(parents=True, exist_ok=False)
+            env["TORCHINDUCTOR_CACHE_DIR"] = str((isolated / "inductor").resolve())
+            env["TRITON_CACHE_DIR"] = str((isolated / "triton").resolve())
+            cache["local_inductor_mode"] = "isolated_per_case"
+            cache["relative_subdirectory"] = "compiler-cache"
+    if args.prompt_cache_entries is not None:
+        env["FLUX_PROMPT_CACHE_ENTRIES"] = str(args.prompt_cache_entries)
     if gpu is not None:
         env["CUDA_VISIBLE_DEVICES"] = gpu["uuid"]
         env["HF_HUB_OFFLINE"] = "0" if args.allow_download else "1"
+    return env, cache
+
+
+async def run_case(
+    args: argparse.Namespace, out: Path, config: dict, rows: list[dict], gpu: dict | None
+) -> dict:
+    out.mkdir()
+    args.retain_images and (out / "images").mkdir()
+    port = local_port()
+    env, compiler_cache = service_environment(args, config, out, gpu)
     start = time.monotonic()
     phase = ["startup"]
     stop = asyncio.Event()
@@ -410,6 +431,7 @@ async def run_case(
         "status": "completed" if fault is None else "invalid_run",
         "runtime_issue": fault,
         "cold": cold,
+        "compiler_cache": compiler_cache,
         "allocated_seconds": allocated,
         "steady_seconds": steady,
         "offered_requests_planned": len(rows),
@@ -440,9 +462,192 @@ def rates_type(s: str) -> list[float]:
     return rates
 
 
+def policies_type(value: str) -> list[str]:
+    policies = value.split(",")
+    if len(set(policies)) != len(policies) or not set(policies) <= {
+        "sequential",
+        "fixed",
+        "adaptive",
+    }:
+        raise argparse.ArgumentTypeError("use distinct sequential, fixed, adaptive policies")
+    return policies
+
+
+def shapes_type(value: str) -> list[tuple[int, int]]:
+    try:
+        shapes = [
+            tuple(int(dimension) for dimension in item.split("x")) for item in value.split(",")
+        ]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("quote shapes as WIDTHxHEIGHT,WIDTHxHEIGHT") from exc
+    if len(set(shapes)) != len(shapes) or any(
+        len(shape) != 2 or any(d not in range(256, 1025, 16) for d in shape) for shape in shapes
+    ):
+        raise argparse.ArgumentTypeError(
+            "use distinct WIDTHxHEIGHT shapes, dimensions 256..1024 divisible by 16"
+        )
+    return shapes
+
+
+def cache_entries_from_environment(explicit: int | None) -> int | None:
+    if explicit is not None:
+        result = explicit
+    else:
+        raw = os.environ.get("FLUX_PROMPT_CACHE_ENTRIES")
+        if raw is None:
+            return None
+        try:
+            result = int(raw)
+        except ValueError as exc:
+            raise ValueError("FLUX_PROMPT_CACHE_ENTRIES must be numeric") from exc
+    if not 0 <= result <= 128:
+        raise ValueError("requested prompt cache entries must be 0..128")
+    return result
+
+
+def trace_arguments(args: argparse.Namespace) -> tuple[list[tuple[int, int]], int, int, int]:
+    if args.trace == "uniform":
+        if any(
+            value is not None
+            for value in (
+                args.trace_shapes,
+                args.hot_shape_percent,
+                args.prompt_repeat_percent,
+                args.burst_size,
+                args.repeat_pool,
+            )
+        ):
+            raise ValueError("trace shapes and repeat/burst controls require --trace bursty")
+        return [], 0, 0, 0
+    shapes = args.trace_shapes or list(DEFAULT_TRACE_SHAPES)
+    repeat_percent = 0 if args.prompt_repeat_percent is None else args.prompt_repeat_percent
+    burst_size = 4 if args.burst_size is None else args.burst_size
+    repeat_pool = 16 if args.repeat_pool is None else args.repeat_pool
+    if not 2 <= burst_size <= 256 or not 1 <= repeat_pool <= 512:
+        raise ValueError("burst size must be 2..256 and repeat pool 1..512")
+    for rate in args.rates:
+        count = offered_count(rate, args.seconds)
+        repeat_count(count, repeat_percent)
+        if args.hot_shape_percent is not None:
+            hot_shape_count(count, len(shapes), args.hot_shape_percent)
+    return shapes, repeat_percent, burst_size, repeat_pool
+
+
+def selected_modes(args: argparse.Namespace) -> list[tuple[str, bool]]:
+    if not args.compile and (
+        args.compiled_only
+        or args.compile_strategy is not None
+        or args.isolate_compile_cache
+        or args.compiled_policy != "fixed"
+    ):
+        raise ValueError(
+            "Compile strategy, policy, compiled-only, and cache isolation require --compile."
+        )
+    if args.compile and not args.compiled_only and args.compiled_policy not in args.policies:
+        raise ValueError("Include the compiled policy in --policies to obtain its eager baseline.")
+    modes = [] if args.compiled_only else [(policy, False) for policy in args.policies]
+    if args.compile:
+        modes.append((args.compiled_policy, True))
+    return modes
+
+
+def make_plan(args: argparse.Namespace) -> tuple[list[dict], dict, dict]:
+    shapes, repeat_percent, burst_size, repeat_pool = trace_arguments(args)
+    modes = selected_modes(args)
+    plan = []
+    workloads = {}
+    traces = {}
+    # Every policy within a block sees identical arrivals and images. Reordering
+    # reduces systematic drift bias without randomizing the trace itself.
+    order = random.Random(args.seed ^ 0xF102)
+    for rep in range(args.repeats):
+        block = []
+        for rate_index, rate in enumerate(args.rates):
+            label = f"r{rep:02d}-load{rate_index:02d}"
+            if args.trace == "bursty":
+                jobs = bursty(
+                    args.seed + rep,
+                    rate,
+                    args.seconds,
+                    shapes,
+                    args.steps,
+                    burst_size,
+                    repeat_percent,
+                    repeat_pool,
+                    args.hot_shape_percent,
+                )
+            else:
+                jobs = make_workload(
+                    args.seed + rep, rate, args.seconds, args.width, args.height, args.steps
+                )
+            workloads[label] = jobs
+            digest = workload_sha256(jobs)
+            traces[label] = describe(jobs, args.trace, args.seconds)
+            for policy, compiled in modes:
+                name = f"{label}-{policy}" + ("-compile" if compiled else "")
+                block.append(
+                    {
+                        "name": name,
+                        "block": label,
+                        "repetition": rep,
+                        "policy": policy,
+                        "compile": compiled,
+                        "rate": rate,
+                        "workload_sha256": digest,
+                        "trace_id": traces[label]["trace_id"],
+                    }
+                )
+        order.shuffle(block)
+        plan.extend(block)
+    return plan, workloads, traces
+
+
 def cli() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--backend", choices=["cuda", "stub"], required=True)
+    p.add_argument(
+        "--trace",
+        choices=["uniform", "bursty"],
+        default="uniform",
+        help="legacy uniform arrivals, or deterministic synthetic variable-shape bursts",
+    )
+    p.add_argument(
+        "--policies",
+        type=policies_type,
+        default=["sequential", "fixed", "adaptive"],
+        help="comma-separated list of policies to run",
+    )
+    p.add_argument(
+        "--trace-shapes",
+        type=shapes_type,
+        help="bursty only; balanced, shuffled WIDTHxHEIGHT mix, default 512x512,768x512",
+    )
+    p.add_argument(
+        "--hot-shape-percent",
+        type=int,
+        choices=[75],
+        help="bursty with two shapes only; exactly 75% first shape, 25% second",
+    )
+    p.add_argument("--burst-size", type=int, help="bursty only; images per burst, default 4")
+    p.add_argument(
+        "--prompt-repeat-percent",
+        type=int,
+        choices=[0, 25, 75],
+        help="bursty only; exact textual repeats among offered requests, default 0",
+    )
+    p.add_argument(
+        "--repeat-pool",
+        type=int,
+        help="bursty only; draw repeats from this many recent distinct prompts, default 16",
+    )
+    p.add_argument(
+        "--label", help="friendly experimental treatment label, not evidence of activation"
+    )
+    p.add_argument(
+        "--prompt-cache-entries",
+        type=int,
+        help="requested service env setting (recorded; inspect service telemetry for activation)",
+    )
     p.add_argument("--output", type=Path, required=True, help="new, empty result directory")
     p.add_argument(
         "--rates", type=rates_type, default=[0.5, 2.0], help="requests/s, comma-separated"
@@ -479,7 +684,28 @@ def cli() -> argparse.ArgumentParser:
         default=0.01,
         help="candidate maximum failure fraction, recorded before collecting data",
     )
-    p.add_argument("--compile", action="store_true", help="also compare fixed+compile")
+    p.add_argument("--compile", action="store_true", help="add a torch.compile case")
+    p.add_argument(
+        "--compiled-policy",
+        choices=["sequential", "fixed", "adaptive"],
+        default="fixed",
+        help="scheduler policy used by the compiled case (default: fixed)",
+    )
+    p.add_argument(
+        "--compile-strategy",
+        choices=["full", "dynamic", "hotshape"],
+        help="requested runtime strategy for the compiled case (default: full)",
+    )
+    p.add_argument(
+        "--compiled-only",
+        action="store_true",
+        help="run just the selected compiled case per block (no eager controls)",
+    )
+    p.add_argument(
+        "--isolate-compile-cache",
+        action="store_true",
+        help="fresh local Inductor and Triton cache directories for each compiled case",
+    )
     p.add_argument(
         "--allow-download",
         action="store_true",
@@ -511,6 +737,14 @@ async def main(args: argparse.Namespace) -> int:
         raise SystemExit("Pass both --usd-per-hour and --rate-source, or neither.")
     if args.backend == "stub" and (args.usd_per_hour or args.compile):
         raise SystemExit("Stub measurements cannot be priced or compiled.")
+    if args.label is not None and (not args.label.isprintable() or len(args.label) > 64):
+        raise SystemExit("--label must contain 1..64 printable characters.")
+    try:
+        shapes, repeat_percent, burst_size, repeat_pool = trace_arguments(args)
+        selected_modes(args)
+        args.prompt_cache_entries = cache_entries_from_environment(args.prompt_cache_entries)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     gpu = None
     if args.backend == "cuda":
         if not shutil.which("nvidia-smi"):
@@ -523,38 +757,7 @@ async def main(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise SystemExit("Output directory is not empty; preserve previous raw evidence.")
-    modes = [("sequential", False), ("fixed", False), ("adaptive", False)]
-    if args.compile:
-        modes += [("fixed", True)]
-    plan = []
-    workloads = {}
-    # Repeat index defines an independent block. Every policy within a block
-    # sees exactly the same arrivals and images; reordering reduces drift bias.
-    order = random.Random(args.seed ^ 0xF102)
-    for rep in range(args.repeats):
-        block = []
-        for rate_index, rate in enumerate(args.rates):
-            label = f"r{rep:02d}-load{rate_index:02d}"
-            workloads[label] = make_workload(
-                args.seed + rep, rate, args.seconds, args.width, args.height, args.steps
-            )
-            for policy, compiled in modes:
-                name = f"{label}-{policy}" + ("-compile" if compiled else "")
-                block.append(
-                    {
-                        "name": name,
-                        "block": label,
-                        "repetition": rep,
-                        "policy": policy,
-                        "compile": compiled,
-                        "rate": rate,
-                        "workload_sha256": hashlib.sha256(
-                            json.dumps(workloads[label], sort_keys=True).encode()
-                        ).hexdigest(),
-                    }
-                )
-        order.shuffle(block)
-        plan.extend(block)
+    plan, workloads, traces = make_plan(args)
     manifest = {
         "schema": SCHEMA,
         "backend": args.backend,
@@ -566,6 +769,23 @@ async def main(args: argparse.Namespace) -> int:
         "settings": {k: v for k, v in vars(args).items() if k != "output"},
         "plan": plan,
         "workloads": workloads,
+        "traces": traces,
+        "trace_config": {
+            "kind": args.trace,
+            "synthetic": True,
+            "shape_mix": shapes,
+            "first_shape_offered_percent": args.hot_shape_percent,
+            "target_exact_text_repeat_percent": repeat_percent if args.trace == "bursty" else None,
+            "burst_size": burst_size if args.trace == "bursty" else None,
+            "recent_distinct_prompt_pool": repeat_pool if args.trace == "bursty" else None,
+        },
+        "treatment": {
+            "label": args.label,
+            "requested_prompt_cache_entries": args.prompt_cache_entries,
+            "requested_compile_strategy": (args.compile_strategy or "full")
+            if args.compile
+            else None,
+        },
         "experiment_note": "CUDA run on a single GPU; client and API share one host."
         if gpu
         else "CPU stub service smoke only. No FLUX or GPU evidence.",

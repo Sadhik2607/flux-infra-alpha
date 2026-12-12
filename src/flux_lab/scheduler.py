@@ -13,7 +13,16 @@ from dataclasses import dataclass
 
 from flux_lab.config import BASE_PIXELS, MIB, MODEL_ID, Settings
 from flux_lab.metrics import Metrics
-from flux_lab.model import Backend, BackendInfo, BatchOOM, GpuSnapshot, ImageRequest, Shape
+from flux_lab.model import (
+    COMPILE_ROUTES,
+    WARMUP_STEPS,
+    Backend,
+    BackendInfo,
+    BatchOOM,
+    GpuSnapshot,
+    ImageRequest,
+    Shape,
+)
 
 logger = logging.getLogger("flux_lab.events")
 if not logger.handlers:
@@ -53,6 +62,7 @@ class Output:
     inference_ms: float
     retries: int
     batch_size: int
+    compile_route: str | None = None
 
 
 @dataclass
@@ -132,6 +142,8 @@ class Worker:
         self.last_gpu: GpuSnapshot | None = None
         self.peak_ever_bytes: int | None = None
         self.restart_count = 0
+        self.compile_routes = dict.fromkeys(COMPILE_ROUTES, 0)
+        self.compile_graphs_current: int | None = None
         self.last_retry_split = float("-inf")
 
     @property
@@ -151,6 +163,20 @@ class Worker:
             "backend": self.settings.backend,
             "policy": self.settings.policy,
             "compile": self.settings.compile,
+            "compile_strategy": self.settings.compile_strategy,
+            "compile_hot_shape": (
+                {
+                    "width": self.settings.warmup_width,
+                    "height": self.settings.warmup_height,
+                    "steps": WARMUP_STEPS,
+                    "batch_size": self.settings.warmup_batch_size,
+                }
+                if self.settings.compile and self.settings.compile_strategy == "hotshape"
+                else None
+            ),
+            "compile_route_batches": dict(self.compile_routes),
+            "compile_graphs_after_warmup": None,
+            "compile_graphs_current": self.compile_graphs_current,
             "model_id": MODEL_ID,
             "model_revision": self.settings.model_revision,
             "actually_loaded_model": False,
@@ -197,6 +223,12 @@ class Worker:
             )
             result["last_attempt_peak_torch_reserved_mib"] = self.last_gpu.peak_reserved_bytes / MIB
         return result
+
+    def _track_compile(self, route: str | None, graphs: int | None) -> None:
+        if route in self.compile_routes:
+            self.compile_routes[route] += 1
+            self.metrics.compile_routes.labels(route).inc()
+        self.compile_graphs_current = graphs
 
     def _track_gpu(self, snap: GpuSnapshot | None) -> None:
         self.last_gpu = snap
@@ -303,8 +335,9 @@ class Worker:
             return
         self.backend_info = loaded
         self._track_gpu(loaded.gpu)
+        self.compile_graphs_current = loaded.compile_graphs_after_warmup
         self.controller = AdaptiveController(self.settings)
-        warmup_shape = (self.settings.warmup_width, self.settings.warmup_height, 4)
+        warmup_shape = (self.settings.warmup_width, self.settings.warmup_height, WARMUP_STEPS)
         self.controller.success(
             warmup_shape, self.settings.warmup_batch_size, loaded.warmup_seconds, loaded.gpu
         )
@@ -411,6 +444,7 @@ class Worker:
         except BatchOOM as exc:
             self.metrics.batch_duration.labels("oom").observe(time.perf_counter() - now)
             self._track_gpu(exc.gpu)
+            self._track_compile(exc.compile_route, exc.compile_graphs)
             self.controller.oom(shape, len(active))
             split_eligible = (
                 not is_retry
@@ -443,6 +477,7 @@ class Worker:
         finished = time.perf_counter()
         self.metrics.batch_duration.labels("success").observe(finished - now)
         self._track_gpu(batch.gpu)
+        self._track_compile(batch.compile_route, batch.compile_graphs)
         self.controller.success(shape, len(active), finished - now, batch.gpu)
         for job, png in zip(active, batch.pngs, strict=True):
             if job.deadline <= finished:
@@ -456,6 +491,7 @@ class Worker:
                         (finished - dispatch_started) * 1000.0,
                         job.retries,
                         initial_size,
+                        batch.compile_route,
                     ),
                 )
 

@@ -46,6 +46,12 @@ class Metrics:
             "OOM split batches suppressed by the global retry cooldown",
             **k,
         )
+        self.compile_routes = Counter(
+            "flux_compile_route_batches_total",
+            "CUDA dispatches ending in success or OOM by selected transformer route; excludes warmup",
+            ["route"],
+            **k,
+        )
         self.recoveries = Counter("flux_worker_restarts_total", "Worker recovery attempts", **k)
         self.ready = Gauge("flux_worker_ready", "Whether the model can admit requests", **k)
         self.free = Gauge(
