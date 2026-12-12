@@ -23,6 +23,7 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
     secrets: [grafana_admin]
     volumes:
       - ./datasources-local.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro

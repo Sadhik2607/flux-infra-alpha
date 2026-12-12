@@ -296,7 +296,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Successful GPU batch duration",
+      "title": "Successful backend batch duration",
       "description": "Wall time per successful batch, not time per image.",
       "gridPos": {
         "x": 16,
@@ -508,8 +508,8 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Completed batch size",
-      "description": "Successful batch sizes help detect too-short batching windows or low traffic.",
+      "title": "Dispatched batch size",
+      "description": "Initial batches handed to the backend. Bounded OOM splits are tracked separately.",
       "gridPos": {
         "x": 0,
         "y": 21,

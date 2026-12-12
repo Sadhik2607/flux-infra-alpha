@@ -1,4 +1,5 @@
 """Offline monitor validation. Requires the official Prometheus promtool binary."""
+
 import json
 import subprocess
 import tempfile
@@ -32,15 +33,19 @@ def verify():
     with tempfile.TemporaryDirectory(prefix="flux-promql-") as temp:
         rules = Path(temp) / "syntax.yml"
         rules.write_text(
-            json.dumps({
-                "groups": [{
-                    "name": "syntax_only",
-                    "rules": [
-                        {"record": f"flux_offline_check_{i}", "expr": expr}
-                        for i, expr in enumerate(queries)
+            json.dumps(
+                {
+                    "groups": [
+                        {
+                            "name": "syntax_only",
+                            "rules": [
+                                {"record": f"flux_offline_check_{i}", "expr": expr}
+                                for i, expr in enumerate(queries)
+                            ],
+                        }
                     ],
-                }],
-            }),
+                }
+            ),
             encoding="utf-8",
         )
         subprocess.run(["promtool", "check", "rules", str(rules)], check=True)
