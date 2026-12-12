@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.12-slim-trixie AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app/src HF_HOME=/cache
 WORKDIR /app
-RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home app \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home app \
     && mkdir /cache && chown 10001:10001 /cache
 COPY requirements-api.txt .
 RUN python -m pip install --no-cache-dir -r requirements-api.txt
