@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="950" height="232" viewBox="0 0 950 232">
+<rect width="950" height="232" fill="#101827"/>
+<g fill="#dbe5f3" font-family="monospace">
+<text x="26" y="32" font-size="17">FLUX Efficiency Lab · CPU stub smoke only</text>
+<text x="26" y="59" font-size="12">Offered req/s · variant</text>
+<text x="310" y="59" font-size="12">Success images/s</text>
+<text x="635" y="59" font-size="12">Success P95 (ms)</text>
+<text x="26" y="95" font-size="12">12 · adaptive</text>
+<rect x="310" y="82" width="190.00" height="18" fill="#57cfae"/>
+<text x="509" y="95" font-size="12">12.000</text>
+<rect x="635" y="82" width="190.00" height="18" fill="#f4ad70"/>
+<text x="834" y="95" font-size="12">62.659</text>
+<text x="26" y="139" font-size="12">12 · fixed</text>
+<rect x="310" y="126" width="190.00" height="18" fill="#57cfae"/>
+<text x="509" y="139" font-size="12">12.000</text>
+<rect x="635" y="126" width="187.15" height="18" fill="#f4ad70"/>
+<text x="834" y="139" font-size="12">61.718</text>
+<text x="26" y="183" font-size="12">12 · sequential</text>
+<rect x="310" y="170" width="190.00" height="18" fill="#57cfae"/>
+<text x="509" y="183" font-size="12">12.000</text>
+<rect x="635" y="170" width="81.29" height="18" fill="#f4ad70"/>
+<text x="834" y="183" font-size="12">26.809</text>
+</g>
+</svg>

@@ -1,0 +1,193 @@
+{
+  "backend": "stub",
+  "experiment_note": "CPU stub service smoke only. No FLUX or GPU evidence.",
+  "gpu": null,
+  "plan": [
+    {
+      "block": "r00-load00",
+      "compile": false,
+      "name": "r00-load00-adaptive",
+      "policy": "adaptive",
+      "rate": 12.0,
+      "repetition": 0,
+      "workload_sha256": "7fbf604ddfa77a7ce1bb158faa7bf487761af2e4991218beec56b719a4ed9e40"
+    },
+    {
+      "block": "r00-load00",
+      "compile": false,
+      "name": "r00-load00-sequential",
+      "policy": "sequential",
+      "rate": 12.0,
+      "repetition": 0,
+      "workload_sha256": "7fbf604ddfa77a7ce1bb158faa7bf487761af2e4991218beec56b719a4ed9e40"
+    },
+    {
+      "block": "r00-load00",
+      "compile": false,
+      "name": "r00-load00-fixed",
+      "policy": "fixed",
+      "rate": 12.0,
+      "repetition": 0,
+      "workload_sha256": "7fbf604ddfa77a7ce1bb158faa7bf487761af2e4991218beec56b719a4ed9e40"
+    }
+  ],
+  "schema": 1,
+  "settings": {
+    "allow_download": false,
+    "backend": "stub",
+    "batch_window_ms": 40,
+    "compile": false,
+    "gpu": "0",
+    "gpu_sample_seconds": 0.25,
+    "height": 512,
+    "max_batch": 2,
+    "max_connections": 256,
+    "max_failure_fraction": 0.01,
+    "p95_limit_ms": 5000,
+    "precondition": 0,
+    "queue_capacity": 32,
+    "rate_source": null,
+    "rates": [
+      12.0
+    ],
+    "repeats": 1,
+    "retain_images": 4,
+    "seconds": 1.0,
+    "seed": 61226,
+    "startup_timeout": 900,
+    "steps": 4,
+    "timeout": 60,
+    "usd_per_hour": null,
+    "width": 512
+  },
+  "software": {
+    "arch": "x86_64",
+    "os_release": "6.18.64",
+    "packages": {
+      "accelerate": null,
+      "diffusers": null,
+      "fastapi": "0.141.1",
+      "httpx": "0.28.1",
+      "pillow": "13.0.0",
+      "safetensors": null,
+      "torch": null,
+      "transformers": null,
+      "uvicorn": "0.52.1"
+    },
+    "python": "3.12.16",
+    "system": "Linux"
+  },
+  "source_sha256": "ae97169629700cd305a7736921443766b5239bcf94e2a58c0c8b0d96073cd4ab",
+  "workloads": {
+    "r00-load00": [
+      {
+        "at_seconds": 0.0,
+        "height": 512,
+        "prompt": "A yellow tugboat passing a lighthouse at dawn, documentary photograph",
+        "sample": 0,
+        "seed": 2081236305,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.08333333333333333,
+        "height": 512,
+        "prompt": "A red bicycle next to a blue door in a quiet street, natural light",
+        "sample": 1,
+        "seed": 924654944,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.16666666666666666,
+        "height": 512,
+        "prompt": "Two ceramic cups on a wooden table, studio photograph, soft side light",
+        "sample": 2,
+        "seed": 65201674,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.25,
+        "height": 512,
+        "prompt": "A mountain range reflected in an alpine lake, clouds, panoramic landscape",
+        "sample": 3,
+        "seed": 1264099987,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.3333333333333333,
+        "height": 512,
+        "prompt": "An astronaut reading a map in a fern greenhouse, detailed illustration",
+        "sample": 4,
+        "seed": 1167935299,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.4166666666666667,
+        "height": 512,
+        "prompt": "A folded paper crane beside three smooth pebbles, minimal still life",
+        "sample": 5,
+        "seed": 1525063548,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.5,
+        "height": 512,
+        "prompt": "A yellow tugboat passing a lighthouse at dawn, documentary photograph",
+        "sample": 6,
+        "seed": 1317379528,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.5833333333333334,
+        "height": 512,
+        "prompt": "A red bicycle next to a blue door in a quiet street, natural light",
+        "sample": 7,
+        "seed": 1062037922,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.6666666666666666,
+        "height": 512,
+        "prompt": "Two ceramic cups on a wooden table, studio photograph, soft side light",
+        "sample": 8,
+        "seed": 1976470547,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.75,
+        "height": 512,
+        "prompt": "A mountain range reflected in an alpine lake, clouds, panoramic landscape",
+        "sample": 9,
+        "seed": 1761809164,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.8333333333333334,
+        "height": 512,
+        "prompt": "An astronaut reading a map in a fern greenhouse, detailed illustration",
+        "sample": 10,
+        "seed": 197556290,
+        "steps": 4,
+        "width": 512
+      },
+      {
+        "at_seconds": 0.9166666666666666,
+        "height": 512,
+        "prompt": "A folded paper crane beside three smooth pebbles, minimal still life",
+        "sample": 11,
+        "seed": 50816445,
+        "steps": 4,
+        "width": 512
+      }
+    ]
+  }
+}

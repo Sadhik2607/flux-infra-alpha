@@ -1,0 +1,17 @@
+digraph lab {
+  graph [bgcolor="#fcfdff",pad="0.28",rankdir=LR,splines=ortho,nodesep=0.4,ranksep=0.52,labelloc=t,labeljust=l,label="FLUX inference lab — experiment and evidence flow",fontname="DejaVu Sans Bold",fontsize=18];
+  node [shape=box,style="rounded,filled",fontname="DejaVu Sans",fontsize=11,color="#8092aa",fillcolor="#eaf3fb",margin="0.16,0.10"];
+  edge [color="#58718d",arrowsize=0.65];
+  driver [label="Open-loop driver\nfixed prompts and seeds"];
+  api [label="FastAPI\nvalidate + admit"];
+  queue [label="Bounded queue"];
+  policy [label="Scheduler\nsequential / fixed / adaptive"];
+  gpu [label="Single worker\nFLUX pipeline + NVIDIA GPU",color="#268071",fillcolor="#d8f2eb"];
+  results [label="Raw requests, timings,\nlogs and matched PNGs",fillcolor="#f0ede1"];
+  gpuobs [label="DCGM or nvidia-smi",fillcolor="#f0ede1"];
+  obs [label="Prometheus / Grafana",fillcolor="#f0ede1"];
+  driver -> api -> queue -> policy -> gpu;
+  driver -> results;
+  gpu -> gpuobs -> obs;
+  queue -> obs;
+}

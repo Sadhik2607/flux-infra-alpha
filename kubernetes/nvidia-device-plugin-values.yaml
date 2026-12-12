@@ -1,0 +1,13 @@
+# Applied only when the platform does not already supply nvidia.com/gpu.
+nodeSelector:
+  flux-lab/gpu: "true"
+affinity: null
+tolerations:
+  - key: nvidia.com/gpu
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+nfd:
+  enabled: false
+gfd:
+  enabled: false

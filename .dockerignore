@@ -1,0 +1,6 @@
+**
+!requirements-api.txt
+!requirements-gpu.txt
+!src/
+!src/**
+**/__pycache__

@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: flux-lab
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: flux-lab
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+# Only used by Prometheus: collect /metrics during load and readiness failures.
+apiVersion: v1
+kind: Service
+metadata:
+  name: flux-lab-metrics
+spec:
+  type: ClusterIP
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: flux-lab
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

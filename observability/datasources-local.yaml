@@ -1,0 +1,11 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: flux-prometheus
+    type: prometheus
+    access: proxy
+    isDefault: true
+    editable: false
+    url: http://127.0.0.1:9090
+    jsonData:
+      timeInterval: 10s

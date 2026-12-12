@@ -1,0 +1,21 @@
+INFO:     Started server process [120]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:39479 (Press CTRL+C to quit)
+{"event": "worker_ready", "ts": "2026-12-12T03:38:36Z", "backend": "stub", "policy": "adaptive", "load_seconds": 0.0, "warmup_seconds": 0.0116, "restart_count": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "ec5d1d7df7704ea2b4e7363aa5241208", "outcome": "success", "elapsed_ms": 58.736, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "376b023e5eca49b38526afbdf1b55fb6", "outcome": "success", "elapsed_ms": 58.202, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "4f926470438b4b5da3ef83ecdc33e633", "outcome": "success", "elapsed_ms": 58.312, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "02c7dd6c5cc341c4850a84c949bdd257", "outcome": "success", "elapsed_ms": 59.462, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "0c567fe78c5245649de4c8a689fac7b2", "outcome": "success", "elapsed_ms": 58.66, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "3c1ebf65dd4d402397c49f2f0a08ec2e", "outcome": "success", "elapsed_ms": 58.577, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "f7c23726075644a1913bc8bddff431e6", "outcome": "success", "elapsed_ms": 58.363, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "205bb7f9962c466cb66b08aee42bab8e", "outcome": "success", "elapsed_ms": 58.239, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "6f749618ff5e4c1cb9dff12ba51cc699", "outcome": "success", "elapsed_ms": 58.391, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "a2020b8cc5234542a4f713a8fc7ff821", "outcome": "success", "elapsed_ms": 58.403, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "1a9cb87433cf434ebf08d2baed94f84e", "outcome": "success", "elapsed_ms": 58.491, "initial_batch_size": 1, "retries": 0}
+{"event": "request_finished", "ts": "2026-12-12T03:38:37Z", "request_id": "d1035d96353d45b2bc9feffe113a20e6", "outcome": "success", "elapsed_ms": 58.22, "initial_batch_size": 1, "retries": 0}
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [120]

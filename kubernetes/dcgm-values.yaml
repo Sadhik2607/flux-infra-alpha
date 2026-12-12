@@ -1,0 +1,13 @@
+# The DCGM DaemonSet is a host-level component; do not install by default.
+nodeSelector:
+  flux-lab/gpu: "true"
+tolerations:
+  - key: nvidia.com/gpu
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+service:
+  enable: true
+  port: 9400
+serviceMonitor:
+  enabled: false

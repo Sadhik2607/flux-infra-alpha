@@ -1,0 +1,8 @@
+-r requirements-api.txt
+# Install torch==2.9.1 from https://download.pytorch.org/whl/cu128 first
+# (or use the corresponding CUDA-enabled PyTorch image).
+torch==2.9.1
+diffusers==0.37.1
+transformers==4.57.6
+accelerate==1.12.0
+safetensors==0.7.0
