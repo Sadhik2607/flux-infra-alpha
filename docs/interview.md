@@ -2,9 +2,16 @@
 
 ## A 60-second explanation
 
-“The question is whether a single FLUX worker can deliver more usable images for the same GPU bill without missing its latency target. I use one model revision and one seeded request trace. Singleton eager is the control. Fixed window is the usual alternative. The adaptive controller changes when and how many compatible jobs it dispatches, using queue age, time limits and memory telemetry. I count decoded, successful images and show failures and tail latency alongside any throughput. I separate startup and compile cost from steady state. Until the matched CUDA runs exist, the results I can defend are the local HTTP and fault-path tests, not a savings percentage.”
+“The question was when compiling FLUX inference is worth the startup cost. The AI-assisted lab ran four paired blocks on one RTX A6000, replaying identical requests through eager, always-static, always-dynamic and selective compilation. The selective policy warmed one common 512 × 512 shape and routed other requests to eager. Compared with eager, it reduced p95 from 7.073 to 4.530 seconds and delivered 160 of 160 valid images. Its modeled startup-inclusive cost was 24.2% lower than always-static compilation, but about 45% higher than eager for these short runs. I'd choose eager for short-lived workers unless the tail-latency target justifies paying for compilation.”
 
-Before saying “I built” or “I measured,” accurately describe your contribution. This portfolio implementation, benchmark scaffolding and documentation were AI-assisted. Independently review the scheduler, run the tests, re-run the GPU suite yourself, inspect one request trace and pair of images, and reconcile the cost calculation. Walk an interviewer through the code you actually understand. Do not represent personal experiments as an employer’s production work.
+Use the [verified mixed-size report](../results/compiler-study.md) for the exact methods, failure counts, raw evidence and cost denominators. This portfolio implementation, benchmarking and documentation were AI-assisted. Describe your own contributions and what you have personally verified. Do not imply you personally reran CUDA trials if you only reviewed the archived evidence, or represent the lab as employer production work.
+
+## Walk through the evidence without a GPU
+
+1. Use the report's [Independent verification instructions](../results/compiler-study.md#independently-verify) to check the archive hash and rebuild the summary on CPU. Compare it to [the published JSON](../results/compiler-study.json). This reproduces the analysis, not the GPU measurements.
+2. Explain why the p95 and lifecycle-cost claims use different controls: eager is the latency reference; always-static is the cost reference. Eager was still the cheapest for the observed worker lifetimes.
+3. Explain where the 492-image estimate comes from: about 27.08 extra startup seconds divided by 0.05506 steady seconds saved per valid image. This assumes the short-run timing difference persists. Neither that volume nor the separate 274-image fully busy projection was tested.
+4. Show one paired output and one transport failure in the archived evidence. Selective used eager for the 40 uncommon requests, whose output pixels matched eager. The five client read errors were in the always-compiled arms and counted as failures; the benchmark does not establish their cause.
 
 ## Working knowledge
 
